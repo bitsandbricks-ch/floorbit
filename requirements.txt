@@ -1,6 +1,6 @@
 flask>=3.0
 flask-sock>=0.7           # the local agent's WebSocket link (blueprints/agent.py)
-werkzeug>=3.0
+werkzeug>=3.1.9
 requests>=2.31
 python-dotenv>=1.0
 redis>=5.0.0
