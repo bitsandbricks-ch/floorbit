@@ -1,5 +1,5 @@
 # The React app (frontend/), built into static/app/
-FROM node:24-slim AS frontend
+FROM node:25-slim AS frontend
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
