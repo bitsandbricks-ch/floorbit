@@ -1,0 +1,9 @@
+{
+ "A document pointer in the database is broken.": "Ein Verweis auf ein Dokument in der Datenbank ist beschädigt.",
+ "FLOORBIT_S3_BUCKET is set but its access key or secret key is not.": "FLOORBIT_S3_BUCKET ist gesetzt, aber Access Key oder Secret Key fehlen.",
+ "FLOORBIT_S3_BUCKET or FLOORBIT_S3_REGION is not a valid name.": "FLOORBIT_S3_BUCKET oder FLOORBIT_S3_REGION ist kein gültiger Name.",
+ "FLOORBIT_S3_PREFIX may only hold letters, digits, ., _, - and /.": "FLOORBIT_S3_PREFIX darf nur Buchstaben, Ziffern, ., _, - und / enthalten.",
+ "This document is in an S3 bucket, but FLOORBIT_S3_BUCKET is not set.": "Dieses Dokument liegt in einem S3-Bucket, aber FLOORBIT_S3_BUCKET ist nicht gesetzt.",
+ "{} in the bucket is not what Floorbit stored.": "{} im Bucket ist nicht das, was Floorbit gespeichert hat.",
+ "{}_FILE can not be read: {}": "{}_FILE kann nicht gelesen werden: {}"
+}
