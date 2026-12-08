@@ -35,7 +35,8 @@ Closing:
 
 1. **Keeps the event** as a file in `events/` next to `data.json`: its report (the same one as
    `/report`, without nicks or IPs), its floor plan as a backup (like Settings > Backup, no secrets or
-   accounts) and the key figures.
+   accounts) and the key figures. With an S3 bucket set, that record lives in the bucket
+   ([database.md](database.md#big-documents-in-an-s3-bucket-optional)).
 2. **Starts the next one from it.** These stay: the floor plan and inventory, the settings, and
    accounts and teams.
 3. **Begins these again:** the report's history and the bandwidth peak (like *Only start the figures

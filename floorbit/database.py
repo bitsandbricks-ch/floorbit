@@ -81,11 +81,29 @@ MIGRATIONS = (
     'CREATE INDEX floorbit_endpoints_by_port ON floorbit_endpoints (device, port_key, last_seen)',
     'CREATE INDEX floorbit_endpoints_by_seat ON floorbit_endpoints (seat, last_seen)',
     'CREATE INDEX floorbit_endpoints_by_last_seen ON floorbit_endpoints (last_seen)',
+    # Telemetry rollups as one row per device and time, written once (issue #1663): a row per number
+    # was most of the WAL Floorbit gave Postgres. The old rows are at most two days of lite history.
+    """CREATE TABLE floorbit_telemetry_points (
+        device VARCHAR(200) NOT NULL,
+        step INTEGER NOT NULL,
+        bucket BIGINT NOT NULL,
+        body TEXT NOT NULL,
+        PRIMARY KEY (device, step, bucket)
+    )""",
+    'DROP TABLE floorbit_telemetry',
 )
 
 
 class DatabaseError(RuntimeError):
     pass
+
+
+def _unwrap(stored):
+    """A document's text: as stored, or from the S3 bucket a pointer names (floorbit/blobs.py)."""
+    if isinstance(stored, str) and stored.startswith('{"_blob":'):
+        from . import blobs
+        return blobs.load(stored)
+    return stored
 
 
 class DatabaseUnavailable(DatabaseError):
@@ -365,8 +383,9 @@ class Sql:
         if not rows:
             self._docs.pop(key, None)
             return _MISSING
-        self._docs[key] = (rows[0][0], rows[0][1])
-        return rows[0][0]
+        text = _unwrap(rows[0][0])
+        self._docs[key] = (text, rows[0][1])
+        return text
 
     def updated_at(self, key):
         # Caches ask this on every call (who is signed in, which agent, which plugins): at a
@@ -395,14 +414,21 @@ class Sql:
         # Strictly increasing in this process, so two writes in one clock tick still read as a change.
         with self._lock:
             now = self._last_put = max(time.time(), getattr(self, '_last_put', 0) + 1e-6)
-        if self.kind == 'sqlite':
-            self.run('INSERT INTO floorbit_documents (doc_key, body, updated_at) VALUES (?, ?, ?) '
-                     'ON CONFLICT(doc_key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at',
-                     (key, body, now))
-        else:
-            self.run('INSERT INTO floorbit_documents (doc_key, body, updated_at) VALUES (?, ?, ?) '
-                     'ON CONFLICT (doc_key) DO UPDATE SET body = EXCLUDED.body, updated_at = EXCLUDED.updated_at',
-                     (key, body, now))
+        stored, before = self._wrap(key, body)
+        # A save that changes nothing writes nothing: every rewrite of a big document is WAL that
+        # Postgres archives and keeps (issue #1665). Its update time stays, so caches keep their copy.
+        rows = self.run('INSERT INTO floorbit_documents (doc_key, body, updated_at) VALUES (?, ?, ?) '
+                        'ON CONFLICT (doc_key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at '
+                        'WHERE floorbit_documents.body <> excluded.body RETURNING doc_key',
+                        (key, stored, now), fetch=True)
+        self._replaced(before, stored if rows else before)
+        if not rows:
+            held = self._docs.get(key)
+            if held is not None and held[0] == body:
+                return
+            self._docs.pop(key, None)       # unchanged, at a time we don't know: read it again
+            self._stamps.pop(key, None)
+            return
         self._docs[key] = (body, now)
         self._stamps[key] = (time.monotonic(), now)
         for prefix, known in self._keys.items():
@@ -415,21 +441,34 @@ class Sql:
         if not rows:
             self._docs.pop(key, None)
             return _MISSING, None
-        self._docs[key] = (rows[0][0], rows[0][1])
-        return rows[0][0], rows[0][1]
+        text = _unwrap(rows[0][0])
+        self._docs[key] = (text, rows[0][1])
+        return text, rows[0][1]
 
     def put_if(self, key, body, expected):
         """``put`` only if the document is still at ``expected`` (its updated_at, None: not there).
         False when another process wrote it meanwhile: the caller merges again (store.write_json)."""
         with self._lock:
             now = self._last_put = max(time.time(), getattr(self, '_last_put', 0) + 1e-6)
+        held = self._docs.get(key)
+        if expected is not None and held is not None and held == (body, expected):
+            return True          # the same text as stored: nothing to write (issue #1665)
+        stored, before = self._wrap(key, body)
         if expected is None:
             rows = self.run('INSERT INTO floorbit_documents (doc_key, body, updated_at) VALUES (?, ?, ?) '
-                            'ON CONFLICT (doc_key) DO NOTHING RETURNING doc_key', (key, body, now), fetch=True)
+                            'ON CONFLICT (doc_key) DO NOTHING RETURNING doc_key', (key, stored, now), fetch=True)
         else:
             rows = self.run('UPDATE floorbit_documents SET body = ?, updated_at = ? '
                             'WHERE doc_key = ? AND updated_at = ? RETURNING doc_key',
-                            (body, now, key, expected), fetch=True)
+                            (stored, now, key, expected), fetch=True)
+        if rows:
+            self._replaced(before, stored)
+        elif stored is not body and stored != before:
+            # The save lost to another writer: drop the copy it uploaded, unless that one stored
+            # the same content (the same object) meanwhile.
+            now_there = self.run('SELECT body FROM floorbit_documents WHERE doc_key = ?', (key,), fetch=True)
+            if not now_there or now_there[0][0] != stored:
+                self._replaced(stored, None)
         if not rows:
             return False
         self._docs[key] = (body, now)
@@ -440,12 +479,31 @@ class Sql:
         return True
 
     def delete(self, key):
-        found = self.run('SELECT 1 FROM floorbit_documents WHERE doc_key = ?', (key,), fetch=True)
+        found = self.run('SELECT body FROM floorbit_documents WHERE doc_key = ?', (key,), fetch=True)
         self.run('DELETE FROM floorbit_documents WHERE doc_key = ?', (key,))
+        if found:
+            self._replaced(found[0][0], None)
         self._docs.pop(key, None)
         self._stamps.pop(key, None)
         self._keys.clear()
         return bool(found)
+
+    def _wrap(self, key, body):
+        """(what to store for ``body``, what is stored now when it may be a bucket pointer). Switch
+        configs and archived events go to the S3 bucket when one is set (floorbit/blobs.py)."""
+        from . import blobs
+        if not blobs.is_blob(key):
+            return body, None
+        found = self.run('SELECT body FROM floorbit_documents WHERE doc_key = ?', (key,), fetch=True)
+        before = found[0][0] if found else None
+        return (blobs.store(key, body) if blobs.enabled() else body), before
+
+    @staticmethod
+    def _replaced(before, now):
+        """Delete the bucket's copy the pointer ``before`` named, once the row holds ``now``."""
+        from . import blobs
+        if blobs.is_pointer(before) and before != now:
+            blobs.forget(before)
 
     def keys(self, prefix):
         like = prefix.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'

@@ -61,7 +61,10 @@ MAX_PENDING = 200        # calls queued for the agent; more fail at once
 # to go to: the agent died without a word (a long-poll agent has no link whose close says so).
 TAKE_GRACE = 5
 ASKED_RECENTLY = 10
-TOUCH_EVERY = 30         # seconds between "last seen" writes to data.json
+# Seconds between "last seen" writes to data.json. Whether an agent is connected comes from the
+# tunnel (this pod and the others, floorbit/cluster.py); the stored time only says when it was last
+# there after it left. Each write is all of data.json, ~80 KB of Postgres WAL (issue #1665).
+TOUCH_EVERY = 600
 INVENTORY_TIMEOUT = 25   # a NetBox sync pages through every device: give it longer, under proxy timeouts
 # What the agent may be asked: the monitoring source's methods (floorbit/sources), the feeds of
 # its plugins (NetBox and others), the game servers' query and RCON (floorbit/game_query.py) and the
@@ -128,9 +131,12 @@ def all_agents(data=None, now=None):
                 from . import agent_demo
                 out.append(agent_demo.live(row, now, PROTOCOL))
             continue
-        # last_seen is written only every TOUCH_EVERY: an agent whose link just closed (killed,
-        # line cut) is gone now, as the tunnel knows, not up to a minute later.
-        row['connected'] = row['connected'] and tunnel.connected(now, a['id'])
+        # last_seen is written only every TOUCH_EVERY: the tunnel knows who is connected now, here
+        # or on another pod, and when this pod last heard from it.
+        row['connected'] = tunnel.connected(now, a['id'])
+        heard = tunnel.heard(a['id'])
+        if heard and heard > (row['last_seen'] or 0):
+            row['last_seen'] = heard
         out.append({**row, 'stats': tunnel.stats(a['id'], now), 'relays': tunnel.relays(a['id'], now),
                     'report': tunnel.reported(a['id'], now),
                     'transport': tunnel.transport(a['id'], now) if row['connected'] else None})
@@ -929,6 +935,10 @@ class Tunnel:
             from .agent_plugins import reload_agents
             reload_agents()
         return True
+
+    def heard(self, agent):
+        """When this pod last heard from ``agent``, or None."""
+        return self._seen.get(agent)
 
     def _here(self, now, agent=None):
         seen = self.last_seen if agent is None else self._seen.get(agent)

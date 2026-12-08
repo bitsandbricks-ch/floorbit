@@ -12,7 +12,7 @@ the placed, online switches each ``ATTENTION_INTERVAL``, and hands them here. Fr
 - **top talkers:** the seats with the most traffic right now; ports without a seat are left out.
 
 One sample per read is kept for 24 hours, plus the event's peak, in memory and in the event's
-``stats.json`` document in Floorbit's database (saved at most once a minute, and right away when
+``stats.json`` document in Floorbit's database (saved at most every five minutes, and right away when
 someone resets the peak or starts a new event), so a restart doesn't lose them. Samples hold
 numbers, seats and ports, never who sits there: nicks are added at request time for
 ``seats.view`` only.
@@ -26,7 +26,9 @@ from . import database, shared_state, store
 DAY = 24 * 3600
 HOUR = 3600
 FILE = 'stats.json'
-SAVE_EVERY = 60   # seconds: a read every half minute need not rewrite the whole day each time
+# Seconds between saves: each one rewrites the whole day (and the event's seat changes, up to
+# MAX_SEAT_EVENTS) as one document, all of it Postgres WAL that is archived and kept (issue #1665).
+SAVE_EVERY = 300
 TOP = 10
 MAX_SEAT_EVENTS = 100_000   # a flapping port must not grow the saved stats without end
 # For the post-event report (issue #22), kept for the whole event, not just the last day.

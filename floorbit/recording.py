@@ -116,12 +116,28 @@ def thin(frames, now):
 
 
 def _compact(now):
-    rows = _read()
-    kept = thin(rows, now)
-    if len(kept) == len(rows):
-        return
+    """Thin the frames out by age: drops the lines that go, keeps the rest as they are (rewriting
+    every frame each hour was Postgres WAL for all of them, issue #1666)."""
     try:
-        journal.replace(path(), [json.dumps(row, separators=(',', ':')) for row in kept])
+        stored = journal.rows(path())
+    except (OSError, database.DatabaseError) as exc:
+        print(f'[recording] could not compact: {exc}')
+        return
+    frames, broken = [], []
+    for line_id, line in stored:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = None
+        if isinstance(row, dict) and isinstance(row.get('t'), (int, float)):
+            frames.append((row, line_id))
+        else:
+            broken.append(line_id)
+    frames.sort(key=lambda f: f[0]['t'])
+    kept = {id(row) for row in thin([row for row, _ in frames], now)}
+    gone = broken + [line_id for row, line_id in frames if id(row) not in kept]
+    try:
+        journal.delete(path(), gone)
     except (OSError, database.DatabaseError) as exc:
         print(f'[recording] could not compact: {exc}')
 

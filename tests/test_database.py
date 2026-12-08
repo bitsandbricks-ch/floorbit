@@ -251,3 +251,24 @@ def test_put_if_only_writes_the_version_it_read(sqlite_db):
     assert db.put_if("doc", "2", version) is True
     assert db.put_if("doc", "3", version) is False       # someone (we) wrote since
     assert db.get_versioned("doc")[0] == "2"
+
+
+def test_saving_the_same_text_again_writes_nothing(sqlite_db):
+    """Each rewrite of a document is Postgres WAL that backups archive and keep (issue #1665)."""
+    db = database.backend()
+    path = str(sqlite_db / "data.json")
+    store.write_json(path, {"n": 1})
+    first = store.stamp(path)
+    writes = []
+    run = db.run
+    db.run = lambda sql, *a, **kw: (writes.append(sql) if sql.lstrip().startswith(("INSERT", "UPDATE")) else None,
+                                    run(sql, *a, **kw))[1]
+    store.write_json(path, {"n": 1})                     # a plain save of the same thing
+    assert store.stamp(path) == first
+    doc = store.read_json(path)
+    store.write_json(path, doc)                          # a merging save that changed nothing
+    assert store.stamp(path) == first
+    assert not [w for w in writes if w.startswith("UPDATE")]
+    assert db.run("SELECT updated_at FROM floorbit_documents WHERE doc_key = 'data.json'", fetch=True)[0][0] == first
+    store.write_json(path, {"n": 2})                     # a real change still lands
+    assert store.read_json(path) == {"n": 2} and store.stamp(path) != first

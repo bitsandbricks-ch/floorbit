@@ -36,6 +36,8 @@ class AppLog:
         now = time.time() if now is None else now
         m = TAG.match(text)
         program, message = (m[1], m[2]) if m else (None, text)
+        if program == 'audit':
+            return None      # the Logs page shows the audit log itself, from the database
         severity = 'err' if ERROR.search(message) else 'warning' if WARNING.search(message) else 'info'
         if stream == 'stderr' and severity == 'info':
             severity = 'notice'

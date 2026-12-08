@@ -87,12 +87,53 @@ def replace(path, new_lines):
     _sizes.pop(key, None)
 
 
+BATCH = 500           # rows per DELETE: a big cut runs as short statements, not one long one
+
+
+def rows(path):
+    """``[(id, line)]``, oldest first: what ``delete`` takes."""
+    db, key = _key(path)
+    found = db.run('SELECT id, line FROM floorbit_log WHERE log_key = ? ORDER BY id', (key,), fetch=True)
+    return [(r[0], r[1]) for r in found or []]
+
+
+def delete(path, ids):
+    """Drop these lines (ids from ``rows``), a batch at a time. Cutting a log used to delete all of it
+    and insert what stays again: Postgres WAL for every line kept, each time (issue #1666)."""
+    ids = sorted(set(ids))
+    if not ids:
+        return 0
+    db, key = _key(path)
+    for start in range(0, len(ids), BATCH):
+        part = ids[start:start + BATCH]
+        db.run(f'DELETE FROM floorbit_log WHERE log_key = ? AND id IN ({", ".join("?" * len(part))})', (key, *part))
+    _sizes.pop(key, None)
+    return len(ids)
+
+
+def delete_before(path, first_kept):
+    """Drop every line older than the line with id ``first_kept``, a batch at a time."""
+    db, key = _key(path)
+    gone = 0
+    while True:
+        found = db.run('SELECT id FROM floorbit_log WHERE log_key = ? AND id < ? ORDER BY id LIMIT ?',
+                       (key, first_kept, BATCH), fetch=True) or []
+        if not found:
+            break
+        gone += delete(path, [r[0] for r in found])
+    return gone
+
+
 def keep_newest_half_over(path, max_bytes):
     """Cut the log to its newest half once it is bigger than ``max_bytes``."""
     if size(path) <= max_bytes:
         return
-    rows = lines(path)
-    replace(path, rows[len(rows) // 2:])
+    db, key = _key(path)
+    count = db.run('SELECT COUNT(*) FROM floorbit_log WHERE log_key = ?', (key,), fetch=True)[0][0]
+    middle = db.run('SELECT id FROM floorbit_log WHERE log_key = ? ORDER BY id LIMIT 1 OFFSET ?',
+                    (key, count // 2), fetch=True)
+    if middle:
+        delete_before(path, middle[0][0])
 
 
 def remove(path):

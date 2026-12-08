@@ -164,12 +164,13 @@ def test_a_late_batch_changes_nothing_twice(db):
     """A batch replayed from an agent's spool, or sent by a second agent, adds no rows."""
     h = endpoints.History(db)
     seen = {"mac": "02:00:00:00:00:07", "ip": "192.0.2.40", "device": "sw-a-01", "port": "Gi1/0/1"}
+    later = NOW + endpoints.TOUCH_EVERY
     assert h.record([seen], NOW) == 1
-    assert h.record([seen], NOW + 120) == 1
-    assert h.record([seen], NOW + 60) == 0          # older than what is known: nothing new
-    assert h.record([seen], NOW + 120) == 0         # the same batch from a second agent
+    assert h.record([seen], later) == 1
+    assert h.record([seen], later - 60) == 0        # older than what is known: nothing new
+    assert h.record([seen], later) == 0             # the same batch from a second agent
     rows = h.search("192.0.2.40")
-    assert len(rows) == 1 and rows[0]["last_seen"] == NOW + 120
+    assert len(rows) == 1 and rows[0]["last_seen"] == later
     # A batch from before a gap (kept on the agent while the link was down) fills the past in.
     h.record([{**seen, "port": "Gi1/0/2"}], NOW - 3600)
     assert [r["port"] for r in h.search("192.0.2.40")] == ["Gi1/0/1", "Gi1/0/2"]
@@ -193,3 +194,19 @@ def test_a_nul_byte_from_the_network_is_dropped_not_stored(db):
     h.record([seen], now=1000)
     [row] = h.search("00:11:22:33:44:55")
     assert (row["ip"], row["device"], row["port"]) == ("192.0.2.5", "sw1", "Gi1/0/1")
+
+
+def test_a_machine_that_stays_is_written_every_few_minutes(db):
+    """Each round only moves last_seen in memory; the row is written every TOUCH_EVERY (issue #1664)."""
+    h = endpoints.History(db)
+    seen = {"mac": "02:00:00:00:00:07", "ip": "192.0.2.40", "device": "sw-a-01", "port": "Gi1/0/1"}
+    stored = lambda: db.run("SELECT last_seen FROM floorbit_endpoints", fetch=True)[0][0]  # noqa: E731
+    assert h.record([seen], NOW) == 1
+    written = [h.record([seen], NOW + 30 * i) for i in range(1, 23)]     # eleven minutes of rounds
+    assert sum(written) == 2 and stored() == NOW + 2 * endpoints.TOUCH_EVERY
+    # Readers here see the newest time anyway.
+    assert h.search("192.0.2.40")[0]["last_seen"] == NOW + 30 * 22
+    # Gone: the row keeps the last time it was really seen, written when it closes.
+    h.record([{**seen, "mac": "02:00:00:00:00:08", "ip": "192.0.2.41"}], NOW + 30 * 22 + endpoints.GAP + 30)
+    assert stored() == NOW + 30 * 22
+    assert len(h.search("192.0.2.40")) == 1

@@ -603,3 +603,23 @@ def test_a_long_poll_from_before_a_reset_takes_nothing_after_it():
     poller.join(2)
     assert not poller.is_alive() and got["calls"] == []
     assert "old" not in agent_link.tunnel._asking
+
+
+def test_an_agent_asking_for_work_does_not_rewrite_data_json_each_time(client, monkeypatch):
+    """Each "last seen" write is all of data.json, Postgres WAL that backups keep (issue #1665):
+    written every TOUCH_EVERY; "connected" and the newest time come from the tunnel."""
+    from floorbit import store
+    a = enrol(client)
+    saves = []
+    real = agent_link.save_data
+    monkeypatch.setattr(agent_link, "save_data", lambda data: (saves.append(1), real(data))[1])
+    now = time.time()
+    agent_link.check(a["key"], version="1.2.3", now=now)
+    for i in range(1, 20):                                    # ten minutes of polls, every 30 s
+        agent_link.check(a["key"], version="1.2.3", now=now + 30 * i)
+    assert len(saves) == 1
+    agent_link.check(a["key"], version="1.2.4", now=now + 600)   # a new version is written at once
+    assert len(saves) == 2
+    row = client.get("/api/agents").get_json()["agents"][0]
+    assert row["connected"] and row["version"] == "1.2.4"
+    assert store.load_data()["agents"][0]["last_seen"] == now + 600
