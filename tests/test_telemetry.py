@@ -896,8 +896,9 @@ def test_a_series_name_the_table_cannot_hold_is_left_out_alone(tmp_path):
     db = database.Sql(f"sqlite:///{tmp_path / 'tele.db'}", str(tmp_path))
     s = storage.Storage(db)
     s.sample({"sw1|Gi1/0/1|up": 1, "sw\x001||up": 1, "x" * 400 + "||up": 1}, now=3600)
-    rows = db.run("SELECT DISTINCT series FROM floorbit_telemetry", fetch=True)
-    assert [r[0] for r in rows] == ["sw1|Gi1/0/1|up"] and "database" not in s.errors
+    s.flush()
+    rows = db.run("SELECT DISTINCT device, body FROM floorbit_telemetry_points", fetch=True)
+    assert [(r[0], json.loads(r[1])) for r in rows] == [("sw1", {"Gi1/0/1|up": 1.0})] and "database" not in s.errors
     db.close()
 
 
@@ -913,8 +914,11 @@ def test_a_big_sample_goes_in_few_statements_and_every_number_lands(tmp_path):
     values = {f"sw-{i // 52}|Gi1/0/{i % 52}|in_bps": float(i) for i in range(1000)}
     store.sample(values, now)
     store.sample({**values, "sw-0|Gi1/0/0|in_bps": 7.0}, now)       # same bucket: the new number wins
+    assert not [s for s in statements if s.startswith("INSERT")]    # the minute is still open
+    assert store.series("sw-0", "Gi1/0/0", "in_bps", hours=1, now=now) == [[now, 7.0]]
+    store.flush()
     inserts = [s for s in statements if s.startswith("INSERT")]
-    assert len(inserts) == 2 * 2 * 1000 // storage.CHUNK
+    assert len(inserts) == 1      # 20 switches x 2 rollups: one row per switch and time, one statement
     assert store.series("sw-0", "Gi1/0/0", "in_bps", hours=1, now=now) == [[now, 7.0]]
     assert store.series("sw-19", "Gi1/0/11", "in_bps", hours=1, now=now) == [[now, 999.0]]
     db.close()
@@ -1051,3 +1055,49 @@ def test_the_targets_carry_discoverys_schedule_per_device_type():
     assert switch["optics"] == 0 and switch["networks"] == 1800 and switch["identity"] == 3600
     assert switch["routes"] == 0                                    # routes are read from firewalls only
     assert inventory_discovery.facts_every(data, "firewall")["routes"] == 15 * 60
+
+
+def test_lite_rollups_write_each_point_once_when_its_time_is_over(tmp_path):
+    """Every sample used to rewrite its minute and its quarter hour, a row per number: the quarter-hour
+    row 30 times, all of it Postgres WAL (issue #1663). Now each device's minute (and quarter hour)
+    is one row, written once, with the last sample's numbers."""
+    from floorbit import database
+    db = database.Sql(f"sqlite:///{tmp_path / 'tele.db'}", str(tmp_path))
+    writes = []
+    run = db.run
+    db.run = lambda sql, args=(), **kw: (writes.extend(
+        (args[i], args[i + 1], args[i + 2], json.loads(args[i + 3])) for i in range(0, len(args), 4))
+        if sql.startswith("INSERT") else None, run(sql, args, **kw))[1]
+    store = storage.Storage(db)
+    start = 1_800_000_000 // storage.COARSE * storage.COARSE
+    for i in range(31):                                   # 15 minutes of samples, every 30 s
+        store.sample({"sw1|Gi1/0/1|in_bps": float(i), "sw1|Gi1/0/2|in_bps": 2.0 * i}, start + 30 * i)
+    fine = [w for w in writes if w[1] == storage.FINE]
+    coarse = [w for w in writes if w[1] == storage.COARSE]
+    assert len(fine) == 15 and len({w[2] for w in fine}) == 15     # one row per closed minute
+    assert fine[0] == ("sw1", storage.FINE, start, {"Gi1/0/1|in_bps": 1.0, "Gi1/0/2|in_bps": 2.0})
+    assert coarse == [("sw1", storage.COARSE, start, {"Gi1/0/1|in_bps": 29.0, "Gi1/0/2|in_bps": 58.0})]
+    # A device that stops is still written once its minute is over (another device's sample).
+    store.sample({"sw2|Gi1/0/1|in_bps": 5.0}, start + 30 * 31 + 60)
+    assert ("sw1", storage.FINE, start + 900, {"Gi1/0/1|in_bps": 30.0, "Gi1/0/2|in_bps": 60.0}) in writes
+    # The open point is there for this pod's readers, and is written on flush.
+    assert store.series("sw2", "Gi1/0/1", "in_bps", hours=1, now=start + 1100)[-1][1] == 5.0
+    store.flush()
+    stored = db.run("SELECT COUNT(*) FROM floorbit_telemetry_points WHERE device = 'sw2'", fetch=True)
+    assert stored[0][0] == 2
+    assert store.series("sw1", "Gi1/0/2", "in_bps", hours=1, now=start + 1100)[:2] == [[start, 2.0], [start + 60, 6.0]]
+    db.close()
+
+
+def test_late_numbers_merge_into_the_row_that_is_there(tmp_path):
+    """An agent's spool brings numbers for a minute already written: they join it, nothing is lost."""
+    from floorbit import database
+    db = database.Sql(f"sqlite:///{tmp_path / 'tele.db'}", str(tmp_path))
+    store = storage.Storage(db)
+    start = 1_800_000_000 // storage.COARSE * storage.COARSE
+    store.sample({"sw1|Gi1/0/1|in_bps": 1.0}, start)
+    store.sample({"sw1|Gi1/0/1|in_bps": 2.0}, start + 120)          # the first minute is written
+    store.sample({"sw1|Gi1/0/2|in_bps": 9.0}, start + 10)           # late, for that minute
+    assert store.series("sw1", "Gi1/0/1", "in_bps", hours=1, now=start + 130)[0] == [start, 1.0]
+    assert store.series("sw1", "Gi1/0/2", "in_bps", hours=1, now=start + 130) == [[start, 9.0]]
+    db.close()

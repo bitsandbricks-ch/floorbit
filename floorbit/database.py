@@ -81,6 +81,16 @@ MIGRATIONS = (
     'CREATE INDEX floorbit_endpoints_by_port ON floorbit_endpoints (device, port_key, last_seen)',
     'CREATE INDEX floorbit_endpoints_by_seat ON floorbit_endpoints (seat, last_seen)',
     'CREATE INDEX floorbit_endpoints_by_last_seen ON floorbit_endpoints (last_seen)',
+    # Telemetry rollups as one row per device and time, written once (issue #1663): a row per number
+    # was most of the WAL Floorbit gave Postgres. The old rows are at most two days of lite history.
+    """CREATE TABLE floorbit_telemetry_points (
+        device VARCHAR(200) NOT NULL,
+        step INTEGER NOT NULL,
+        bucket BIGINT NOT NULL,
+        body TEXT NOT NULL,
+        PRIMARY KEY (device, step, bucket)
+    )""",
+    'DROP TABLE floorbit_telemetry',
 )
 
 
@@ -395,14 +405,19 @@ class Sql:
         # Strictly increasing in this process, so two writes in one clock tick still read as a change.
         with self._lock:
             now = self._last_put = max(time.time(), getattr(self, '_last_put', 0) + 1e-6)
-        if self.kind == 'sqlite':
-            self.run('INSERT INTO floorbit_documents (doc_key, body, updated_at) VALUES (?, ?, ?) '
-                     'ON CONFLICT(doc_key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at',
-                     (key, body, now))
-        else:
-            self.run('INSERT INTO floorbit_documents (doc_key, body, updated_at) VALUES (?, ?, ?) '
-                     'ON CONFLICT (doc_key) DO UPDATE SET body = EXCLUDED.body, updated_at = EXCLUDED.updated_at',
-                     (key, body, now))
+        # A save that changes nothing writes nothing: every rewrite of a big document is WAL that
+        # Postgres archives and keeps (issue #1665). Its update time stays, so caches keep their copy.
+        rows = self.run('INSERT INTO floorbit_documents (doc_key, body, updated_at) VALUES (?, ?, ?) '
+                        'ON CONFLICT (doc_key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at '
+                        'WHERE floorbit_documents.body <> excluded.body RETURNING doc_key',
+                        (key, body, now), fetch=True)
+        if not rows:
+            held = self._docs.get(key)
+            if held is not None and held[0] == body:
+                return
+            self._docs.pop(key, None)       # unchanged, at a time we don't know: read it again
+            self._stamps.pop(key, None)
+            return
         self._docs[key] = (body, now)
         self._stamps[key] = (time.monotonic(), now)
         for prefix, known in self._keys.items():
@@ -423,6 +438,9 @@ class Sql:
         False when another process wrote it meanwhile: the caller merges again (store.write_json)."""
         with self._lock:
             now = self._last_put = max(time.time(), getattr(self, '_last_put', 0) + 1e-6)
+        held = self._docs.get(key)
+        if expected is not None and held is not None and held == (body, expected):
+            return True          # the same text as stored: nothing to write (issue #1665)
         if expected is None:
             rows = self.run('INSERT INTO floorbit_documents (doc_key, body, updated_at) VALUES (?, ?, ?) '
                             'ON CONFLICT (doc_key) DO NOTHING RETURNING doc_key', (key, body, now), fetch=True)

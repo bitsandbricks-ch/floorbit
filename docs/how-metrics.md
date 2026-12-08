@@ -22,7 +22,7 @@ flowchart LR
     rep -- "link or POST /report" --> ah["agent_history.py:<br/>counters to rates per minute"]
     ah --> sto
     sto --> vm[("VictoriaMetrics<br/>fb_port_*, fb_device_*, fb_agent_*")]
-    sto --> lite[("Lite: floorbit_telemetry table<br/>1 min for 6 h, 15 min for 2 days")]
+    sto --> lite[("Lite: floorbit_telemetry_points table<br/>1 min for 6 h, 15 min for 2 days")]
     pw["Port watch every 120 s<br/>(device_ports of placed,<br/>online switches)"] --> stats["stats.py: bandwidth, online seats,<br/>ports, uplinks, top talkers"]
     stats --> sj[("Event's stats.json<br/>24 h of samples + peak")]
     pm["/api/metrics (off until turned on):<br/>counts per hall: seats, incidents,<br/>switches, attention, port read age"]

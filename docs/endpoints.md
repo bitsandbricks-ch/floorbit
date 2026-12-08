@@ -29,4 +29,6 @@ on its port before the seat was known.
 ## Storage
 
 In Floorbit's database (SQLite or Postgres, table `floorbit_endpoints`), kept for 7 days
-(`FLOORBIT_ENDPOINT_DAYS`, 1 to 365).
+(`FLOORBIT_ENDPOINT_DAYS`, 1 to 365). While a machine stays on its port, its row's last-seen time is
+written every 5 minutes, not every round; the page shows the newer time anyway, and a row that
+closes gets the last time it was really seen.

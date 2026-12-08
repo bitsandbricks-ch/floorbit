@@ -373,7 +373,10 @@ Neither does model-driven streaming. What comes closest:
 ## Storage
 
 - **Lite** (the default): Floorbit's own database keeps a normalised series per device and port:
-  a point a minute for 6 hours and every 15 minutes for `FLOORBIT_TELEMETRY_DAYS` (2 days).
+  a point a minute for 6 hours and every 15 minutes for `FLOORBIT_TELEMETRY_DAYS` (2 days). Each
+  point is the last sample of its minute or quarter hour, held in memory until that time is over and
+  then written once, so a busy hall doesn't rewrite the same rows all the time. A stopping Floorbit
+  writes the open points first.
 - **VictoriaMetrics**: `docker compose --profile metrics up -d` and
   `FLOORBIT_VICTORIAMETRICS_URL=http://victoriametrics:8428`. It keeps the normalised series the
   agent sends (`fb_port_in_bps_value{device,port}`, `fb_port_out_bps_value`,

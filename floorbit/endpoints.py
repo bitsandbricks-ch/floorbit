@@ -16,6 +16,10 @@ import threading
 import time
 
 GAP = 15 * 60                 # gone longer than this: the next sighting is a new row
+# A row still being seen gets its last_seen written this often, not every round: each write is an
+# update of a row in four indexes, Postgres WAL that is archived and kept (issue #1664). This pod's
+# readers see the newer time from memory.
+TOUCH_EVERY = 5 * 60
 CHUNK = 200                   # rows per INSERT
 LIMIT = 200
 COLUMNS = ('mac', 'ip', 'device', 'port_key', 'first_seen', 'port', 'seat', 'vlan', 'last_seen')
@@ -75,6 +79,7 @@ class History:
                            (int(now - GAP),), fetch=True) or []
         for r in rows:
             row = dict(zip(COLUMNS, r, strict=True))
+            row['stored'] = row['last_seen']
             key = (row['mac'], row['ip'], row['device'], row['port_key'])
             if key not in self.open or self.open[key]['first_seen'] < row['first_seen']:
                 self.open[key] = row
@@ -117,6 +122,8 @@ class History:
                     continue        # the access switch's entry aged out first: still on its port
                 row = self.open.get(key)
                 if row is None or now - row['last_seen'] > GAP:
+                    if row is not None and row['last_seen'] != row.get('stored'):
+                        changed.append(row)     # closed: its real last time goes in first
                     if seats is None:
                         seats = _seats()
                     vlan = s.get('vlan')
@@ -135,16 +142,24 @@ class History:
                             changed[:] = [c for c in changed if c is not early]
                 elif now > row['last_seen']:
                     row['last_seen'] = now
+                    if now - row.get('stored', 0) < TOUCH_EVERY:
+                        continue    # written a moment ago: the time waits for the next write
                 else:
                     continue        # an older batch (an agent's spool, a second agent): nothing new
                 changed.append(row)
-            # Rows not seen for a while are closed: forget them here, they stay in the table.
+            # Rows not seen for a while are closed: forget them here, they stay in the table, with
+            # the last time they were really seen.
             latest = max([now, *(r['last_seen'] for r in self.open.values())])
+            closing = [r for r in self.open.values() if latest - r['last_seen'] > GAP]
+            taken = {id(r) for r in changed}
+            changed += [r for r in closing if r['last_seen'] != r.get('stored') and id(r) not in taken]
             self.open = {k: r for k, r in self.open.items() if latest - r['last_seen'] <= GAP}
         if changed:
             try:
                 self._drop(dropped)
                 self._write(changed)
+                for row in changed:
+                    row['stored'] = row['last_seen']
             except DatabaseError as exc:      # the database is away: skip this round, never stop
                 self.error = str(exc)[:200]
                 return 0
@@ -182,7 +197,13 @@ class History:
     def _select(self, where, args, limit):
         rows = self.db.run(f'SELECT {", ".join(COLUMNS)} FROM floorbit_endpoints WHERE {where} '
                            f'ORDER BY last_seen DESC LIMIT {int(limit)}', args, fetch=True) or []
-        return [dict(zip(COLUMNS, r, strict=True)) for r in rows]
+        out = [dict(zip(COLUMNS, r, strict=True)) for r in rows]
+        held = self.open or {}
+        for row in out:      # still being seen here: newer than what was written (TOUCH_EVERY)
+            mine = held.get((row['mac'], row['ip'], row['device'], row['port_key']))
+            if mine is not None and mine['first_seen'] == row['first_seen'] and mine['last_seen'] > row['last_seen']:
+                row['last_seen'] = mine['last_seen']
+        return out
 
     def search(self, query, limit=LIMIT):
         """Rows whose IP starts with ``query`` or whose MAC holds it (any notation), newest first."""

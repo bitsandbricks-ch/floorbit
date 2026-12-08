@@ -57,6 +57,23 @@ database too, in the table `floorbit_log`, so every Floorbit pod writes the same
 container loses nothing. Like documents, each log is imported from its `.jsonl` file the first
 time it is used, once; the file then stays as a backup.
 
+## Write volume
+
+Every row Postgres writes goes into its write-ahead log (WAL), and a backup that archives WAL keeps
+all of it for its retention time. Floorbit writes only what changed:
+
+- A document is saved only when its text changed: saving the same thing again writes nothing.
+- Telemetry (lite) writes each point once, when its minute or quarter hour is over.
+- Endpoint sightings update a row's last-seen time every 5 minutes, not every read.
+- A local agent's "last seen" goes into `data.json` every 10 minutes; whether it is connected right
+  now comes from the link, not from the database.
+- The stats (`stats.json`) are saved every 5 minutes.
+
+On a CloudNativePG cluster, WAL is archived uncompressed by default, and `archive_timeout` (5 minutes)
+closes a 16 MB segment in every 5 minutes that saw any write, from any database on the cluster:
+up to 4.6 GB a day however little was written. Turn on WAL compression
+(`spec.backup.barmanObjectStore.wal.compression: zstd`, or `gzip`) and size the backup retention for it.
+
 ## Schema and migrations
 
 Floorbit creates its tables itself, on the first connection. Each schema change is a numbered step
