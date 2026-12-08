@@ -11,6 +11,8 @@ looks once an hour and deletes at most ``BATCH`` rows per statement.
   history, the recording, endpoint sightings and telemetry of the demo's own devices) older than
   ``FLOORBIT_DEMO_RETENTION`` (``7d``; ``36h``, ``90m`` or a number of days; ``0`` keeps it).
   The laid-out hall, crew and incidents stay: the demo is never laid out again over them.
+- **Big documents**: with an S3 bucket set (``FLOORBIT_S3_*``), switch config copies and archived
+  events still in the database move there, ``MOVE_PER_ROUND`` at a time (floorbit/blobs.py).
 """
 import json
 import re
@@ -139,13 +141,24 @@ def prune_demo(now=None, registry=None):
     return gone
 
 
+MOVE_PER_ROUND = 200
+
+
+def move_blobs():
+    """With an S3 bucket set, switch config copies and archived events still in the database go
+    there, a few a round (floorbit/blobs.py)."""
+    from . import blobs
+    return blobs.move(database.backend(), limit=MOVE_PER_ROUND) if blobs.enabled() else 0
+
+
 def run_once(now=None, registry=None):
     """One round. Returns what went, by kind."""
     if shared_state.follower():
         return {}
     out = {}
     for name, job in (('audit', lambda: {'audit': prune_audit(now)}),
-                      ('demo', lambda: prune_demo(now, registry))):
+                      ('demo', lambda: prune_demo(now, registry)),
+                      ('blobs', lambda: {'moved_to_bucket': move_blobs()})):
         try:
             out.update(job())
         except database.DatabaseUnavailable:

@@ -60,6 +60,33 @@ a few hundred at a time, never by writing the rest again. Floorbit's own log (wh
 not in the database: it goes to the container's log ([syslog.md](syslog.md)); see
 [audit.md](audit.md#where-it-is-kept) for how long audit entries stay.
 
+## Big documents in an S3 bucket (optional)
+
+Switch config copies ([configs.md](configs.md)) and archived events ([events.md](events.md)) are
+files more than state: written once, read now and then, sometimes megabytes. With an S3-compatible
+bucket set, their content goes there (gzipped, named by its SHA-256) and the database keeps only a
+small pointer: the object's key, size and hash. Without one, they stay in the database as before.
+The floor plan and the other documents always stay in the database.
+
+| Variable | Default | What it is |
+| --- | --- | --- |
+| `FLOORBIT_S3_BUCKET` | *(empty: off)* | The bucket. Nothing goes to S3 without it. |
+| `FLOORBIT_S3_ENDPOINT` | *(AWS)* | The endpoint of MinIO, Garage, Ceph and others, like `https://s3.example.com`. |
+| `FLOORBIT_S3_REGION` | `us-east-1` | The bucket's region. |
+| `FLOORBIT_S3_PREFIX` | `floorbit/` | A folder in the bucket; the documents go under `docs/` in it. |
+| `FLOORBIT_S3_ACCESS_KEY`, `FLOORBIT_S3_ACCESS_KEY_FILE` | | The access key, or a file that holds it (a Kubernetes secret). |
+| `FLOORBIT_S3_SECRET_KEY`, `FLOORBIT_S3_SECRET_KEY_FILE` | | The secret key, or a file that holds it. |
+
+Floorbit needs to read, write and delete objects under the prefix (`s3:GetObject`, `s3:PutObject`,
+`s3:DeleteObject`), nothing else. These are separate from the backup bucket (`S3_BACKUP_*`,
+[backup.md](backup.md)); both may point at the same bucket with different prefixes.
+
+Documents already in the database move to the bucket by themselves, up to 200 an hour; to move
+them all now, run `flask --app app storage move-blobs`. **Before turning the bucket off**, run
+`flask --app app storage move-blobs --back`: a pointer can only be read while the bucket is set.
+A bucket that is away makes those documents unreadable for a while, like a database that is away;
+the rest of Floorbit works on.
+
 ## Write volume
 
 Every row Postgres writes goes into its write-ahead log (WAL), and a backup that archives WAL keeps

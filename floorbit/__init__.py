@@ -106,6 +106,8 @@ def create_app(start_background=True):
     platform.init_app(app)
     from . import hosting
     hosting.register_cli(app)
+    from . import blobs
+    blobs.register_cli(app)    # flask storage move-blobs: big documents to the S3 bucket
     from . import i18n
     i18n.init_app(app)
 
