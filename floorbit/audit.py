@@ -139,6 +139,9 @@ def record(area, action, user=None, target=None, fields=None, ok=True, reason=No
     if event:
         entry['event'] = event
     line = json.dumps(entry, separators=(',', ':'))
+    # The container's log keeps the whole trail (the cluster ships it, to VictoriaLogs for one);
+    # the database keeps what the Logs page searches, FLOORBIT_AUDIT_RETENTION_DAYS (floorbit/retention.py).
+    print(f'[audit] {line}', flush=True)
     with _lock:
         try:
             journal.append(path(), line)

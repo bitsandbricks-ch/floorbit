@@ -22,8 +22,19 @@ Filter by area, account or any text, and download what you see as CSV.
 ## Where it is kept
 
 One row per entry in the [database](database.md#logs), in the log named after `audit.jsonl` (next to
-`data.json`, or `AUDIT_FILE`); an `audit.jsonl` from before the database is imported once. When the
-log passes 2 MB the oldest half is dropped, which keeps tens of thousands of entries.
+`data.json`, or `AUDIT_FILE`); an `audit.jsonl` from before the database is imported once. Entries
+older than `FLOORBIT_AUDIT_RETENTION_DAYS` (**90** days; `0` keeps them) are removed once an hour, a
+few hundred at a time, and when the log passes 2 MB the oldest half is dropped, which keeps tens of
+thousands of entries.
+
+Every entry is also printed to the container's log as it is written, as one line starting with
+`[audit]` and the entry's JSON. Whatever collects the container's logs (VictoriaLogs, Loki, `docker
+logs`) keeps the whole trail for as long as you keep those logs; the database keeps what the Logs
+page searches.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `FLOORBIT_AUDIT_RETENTION_DAYS` | `90` | Days the database keeps an audit entry; `0` keeps them until the 2 MB cap. |
 
 It is not in a backup (see [backup.md](backup.md)): it records what happened on this server.
 

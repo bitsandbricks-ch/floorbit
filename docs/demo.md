@@ -38,6 +38,17 @@ The built-in `demo` plugin (`floorbit/builtin_plugins/demo/`) feeds every data a
 The data is computed from the clock, so it needs no state and looks the same on every instance.
 Nothing in it is real: example names, documentation IP ranges (RFC 5737), no real people.
 
+## How long demo data is kept
+
+The demo lays out its hall once and never again over what is there. What its live feed adds over
+time (the timeline, the check-in history, the recording, and the endpoint sightings and telemetry of
+the demo's own devices) is removed once an hour when it is older than `FLOORBIT_DEMO_RETENTION`,
+a few hundred rows at a time. The hall, its crew, incidents and everything you changed stay.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `FLOORBIT_DEMO_RETENTION` | `7d` | How long the demo's feed is kept: `7d`, `36h`, `90m`, or a number of days. `0` keeps it. |
+
 ## The floor plan
 
 With `FLOORBIT_DEMO=1`, the demo is laid out once at start-up. This only happens if the floor plan is

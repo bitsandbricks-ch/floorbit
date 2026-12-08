@@ -55,7 +55,10 @@ volume on it** even with a database ([kubernetes.md](kubernetes.md#keep-the-volu
 The audit log, the event timeline, the check-in history and the event recording are in the
 database too, in the table `floorbit_log`, so every Floorbit pod writes the same log and a replaced
 container loses nothing. Like documents, each log is imported from its `.jsonl` file the first
-time it is used, once; the file then stays as a backup.
+time it is used, once; the file then stays as a backup. A log is cut by deleting its oldest lines,
+a few hundred at a time, never by writing the rest again. Floorbit's own log (what it prints) is
+not in the database: it goes to the container's log ([syslog.md](syslog.md)); see
+[audit.md](audit.md#where-it-is-kept) for how long audit entries stay.
 
 ## Write volume
 

@@ -259,6 +259,11 @@ def create_app(start_background=True):
     # Outgoing webhooks: chosen events POSTed to other tools, signed (docs/api.md#webhooks).
     from .webhooks import init_webhooks
     init_webhooks(app, start_background=start_background)
+
+    # Old audit entries and demo data out of the database, an hour at a time (issues #1666, #1667).
+    from . import retention
+    retention.init_app(app, start_background=start_background)
+
     from .config_backup import init_nightly
     init_nightly(app, start_background=start_background)
     # Inventory syncs on a schedule, off until INVENTORY_SYNC_MINUTES is set (docs/inventory.md).
